@@ -442,6 +442,24 @@ export async function checkForAppUpdate({
   intent: AppUpdateCheckIntent;
   autoDownload?: boolean;
 }): Promise<AppUpdateCheckResult> {
+  // Local/unpacked Linux builds (e.g. Arch source installs) cannot self-update via AppImage;
+  // skip automatic polling so startup and focus don't spam GitHub or overwrite custom forks.
+  const isUnpackedLinuxInstall = process.platform === "linux" && !process.env.APPIMAGE;
+  if (
+    process.env.PASEO_DISABLE_AUTO_UPDATER === "1" ||
+    (isUnpackedLinuxInstall && intent === "automatic")
+  ) {
+    return {
+      hasUpdate: false,
+      readyToInstall: false,
+      downloading: false,
+      currentVersion,
+      latestVersion: currentVersion,
+      body: null,
+      date: null,
+      errorMessage: null,
+    };
+  }
   updateLifecycleLog.checkStarted({ currentVersion, releaseChannel, intent });
   const result = await appUpdateService.checkForAppUpdate({
     currentVersion,

@@ -111,11 +111,39 @@ function fmtMB(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
+function prunePrecompressedAppDist(appOutDir, platform) {
+  const resourcesDir =
+    platform === "darwin"
+      ? path.join(appOutDir, `${EXECUTABLE_NAME}.app`, "Contents", "Resources")
+      : path.join(appOutDir, "resources");
+  const appDistDir = path.join(resourcesDir, "app-dist");
+  if (!fs.existsSync(appDistDir)) return;
+
+  let removedBytes = 0;
+  let removedFiles = 0;
+  for (const entry of fs.readdirSync(appDistDir, { withFileTypes: true, recursive: true })) {
+    if (!entry.isFile()) continue;
+    if (!entry.name.endsWith(".br") && !entry.name.endsWith(".gz")) continue;
+    const fullPath = path.join(entry.parentPath || entry.path, entry.name);
+    try {
+      removedBytes += fs.statSync(fullPath).size;
+      fs.rmSync(fullPath, { force: true });
+      removedFiles += 1;
+    } catch {}
+  }
+  if (removedFiles > 0) {
+    console.log(
+      `Pruned ${removedFiles} unused precompressed desktop assets (${fmtMB(removedBytes)} removed)`,
+    );
+  }
+}
+
 exports.default = async function afterPack(context) {
   const platform = context.electronPlatformName;
   const arch = ARCH_MAP[context.arch] || process.arch;
 
   pruneNativeModules(context.appOutDir, platform, arch);
+  prunePrecompressedAppDist(context.appOutDir, platform);
 
   if (platform === "linux") {
     installLinuxLauncher(context.appOutDir);

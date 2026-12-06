@@ -498,6 +498,14 @@ function resolveShellEnv({ deps, timeoutMs }: ResolveShellEnvInput): ResolvedShe
  *
  * Approach borrowed from VS Code (src/vs/platform/shell/node/shellEnv.ts).
  */
+function hasUserScopedPathEntry(env: NodeJS.ProcessEnv): boolean {
+  const home = env.HOME?.trim();
+  const currentPath = pathEnv(env);
+  if (!home || !currentPath) return false;
+  const prefix = home.endsWith("/") ? home : `${home}/`;
+  return currentPath.split(":").some((entry) => entry.startsWith(prefix));
+}
+
 export function inheritLoginShellEnv(input: LoginShellEnvDependencies = {}): void {
   const deps: Required<LoginShellEnvDependencies> = {
     env: input.env ?? process.env,
@@ -509,6 +517,27 @@ export function inheritLoginShellEnv(input: LoginShellEnvDependencies = {}): voi
   };
   const beforePath = pathEnv(deps.env);
   const startedAt = deps.now();
+
+  if (deps.env.PASEO_SKIP_LOGIN_SHELL_ENV === "1") {
+    deps.logger.info("[login-shell-env] skipped", { reason: "PASEO_SKIP_LOGIN_SHELL_ENV" });
+    return;
+  }
+
+  // On Linux, Hyprland/systemd/terminal launches already inherit the user's
+  // populated PATH (including ~/.local/bin, ~/.cargo/bin, etc.). Skip the
+  // blocking interactive login shell spawn unless explicitly forced.
+  if (
+    deps.platform === "linux" &&
+    deps.env.PASEO_FORCE_LOGIN_SHELL_ENV !== "1" &&
+    hasUserScopedPathEntry(deps.env)
+  ) {
+    deps.logger.info("[login-shell-env] skipped", {
+      reason: "linux-env-already-populated",
+      beforePath,
+    });
+    return;
+  }
+
   const timeoutMs = timeoutMsFromEnv(deps.env);
 
   try {

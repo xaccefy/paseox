@@ -116,6 +116,17 @@ describe("window-manager", () => {
       });
     });
 
+    it("uses server-side / WM-managed frame on native-linux", () => {
+      expect(
+        getMainWindowChromeOptions({
+          mode: "native-linux",
+        }),
+      ).toEqual({
+        frame: true,
+        autoHideMenuBar: true,
+      });
+    });
+
     it("keeps the mac traffic-light path separate", () => {
       expect(
         getMainWindowChromeOptions({
@@ -148,6 +159,15 @@ describe("window-manager", () => {
         width: 1024,
         height: 720,
       });
+    });
+
+    it("omits the position when omitPosition is requested (Wayland / tiling WM)", () => {
+      expect(
+        resolveWindowBounds(
+          { x: 120, y: 80, width: 1024, height: 720, isMaximized: false },
+          { omitPosition: true },
+        ),
+      ).toEqual({ width: 1024, height: 720 });
     });
   });
 

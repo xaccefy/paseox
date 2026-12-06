@@ -5,7 +5,7 @@ process.emitWarning = (() => {}) as typeof process.emitWarning;
 
 import log from "electron-log/main";
 log.transports.console.level = "info";
-log.initialize({ spyRendererConsole: true });
+log.initialize({ spyRendererConsole: process.env.PASEO_DEBUG === "1" });
 
 import { inheritLoginShellEnv } from "./login-shell-env.js";
 
@@ -15,6 +15,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { pathToFileURL } from "node:url";
 import { existsSync, readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import {
   app,
@@ -51,7 +52,12 @@ import {
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
 import { reloadWhenRendererExits } from "./window/renderer-recovery.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
-import { resolveDesktopWindowChromeMode, windowChromeModeArgument } from "./window/chrome.js";
+import {
+  isLinuxTilingWindowManager,
+  isLinuxWaylandSession,
+  resolveDesktopWindowChromeMode,
+  windowChromeModeArgument,
+} from "./window/chrome.js";
 import { registerDialogHandlers, showExternalProtocolPrompt } from "./features/dialogs.js";
 import { createExternalProtocolPolicy } from "./features/external-protocol-policy.js";
 import {
@@ -136,10 +142,13 @@ const APP_SCHEME = "paseo";
 const PASEO_DEBUG = process.env.PASEO_DEBUG === "1";
 const DISABLE_SINGLE_INSTANCE_LOCK = process.env.PASEO_DISABLE_SINGLE_INSTANCE_LOCK === "1";
 const APP_NAME = process.env.PASEO_TEST_APP_NAME?.trim() || "Paseo";
+const IS_LINUX_TILING_WM = process.platform === "linux" && isLinuxTilingWindowManager(process.env);
+const IS_LINUX_WAYLAND = process.platform === "linux" && isLinuxWaylandSession(process.env);
 const DESKTOP_WINDOW_CHROME_MODE = resolveDesktopWindowChromeMode({
   platform: process.platform,
   override: process.env.PASEO_DESKTOP_WINDOW_CONTROLS,
   isPackaged: app.isPackaged,
+  env: process.env,
 });
 const UPDATE_QUIT_DEADLINE_MS = 5_000;
 const pendingBrowserWindowOpenRequests = new PendingBrowserWindowOpenRequests();
@@ -390,6 +399,42 @@ if (process.platform === "linux") {
   // Keep the desktop/dock identity independent of the wrapped Electron filename.
   app.setDesktopName("Paseo.desktop");
   if (!app.commandLine.hasSwitch("class")) app.commandLine.appendSwitch("class", "Paseo");
+
+  // Native Wayland + GPU/compositor optimizations for Arch/Linux desktops.
+  const disableGpuOpts =
+    process.env.PASEO_DISABLE_GPU_OPTS === "1" || app.commandLine.hasSwitch("disable-gpu");
+  if (IS_LINUX_WAYLAND) {
+    if (
+      !app.commandLine.hasSwitch("ozone-platform") &&
+      !app.commandLine.hasSwitch("ozone-platform-hint")
+    ) {
+      app.commandLine.appendSwitch("ozone-platform-hint", "auto");
+    }
+  }
+
+  const desiredFeatures = [
+    ...(IS_LINUX_WAYLAND ? ["WaylandWindowDecorations", "WaylandPerSurfaceScale"] : []),
+    ...(!disableGpuOpts ? ["CanvasOopRasterization"] : []),
+  ];
+  if (desiredFeatures.length > 0) {
+    const existing = app.commandLine
+      .getSwitchValue("enable-features")
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+    const merged = [...new Set([...existing, ...desiredFeatures])];
+    app.commandLine.appendSwitch("enable-features", merged.join(","));
+  }
+  if (!disableGpuOpts && !app.commandLine.hasSwitch("enable-gpu-rasterization")) {
+    app.commandLine.appendSwitch("enable-gpu-rasterization");
+  }
+
+  log.info("[linux-runtime]", {
+    wayland: IS_LINUX_WAYLAND,
+    tilingWm: IS_LINUX_TILING_WM,
+    chromeMode: DESKTOP_WINDOW_CHROME_MODE,
+    gpuOpts: !disableGpuOpts,
+  });
   log.info("[linux-sandbox]", {
     enabled: !app.commandLine.hasSwitch("no-sandbox"),
     reason: process.env.PASEO_DESKTOP_SANDBOX_REASON ?? "Chromium default",
@@ -722,9 +767,36 @@ ipcMain.handle("paseo:browser:copy-element", (_event, payload: unknown) =>
 protocol.registerSchemesAsPrivileged([
   {
     scheme: APP_SCHEME,
-    privileges: { standard: true, secure: true, supportFetchAPI: true },
+    privileges: { standard: true, secure: true, supportFetchAPI: true, codeCache: true },
   },
 ]);
+
+const STATIC_ASSET_MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".cjs": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".otf": "font/otf",
+  ".wasm": "application/wasm",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+function isImmutableStaticAsset(relativePath: string): boolean {
+  const normalized = relativePath.replace(/\\/g, "/");
+  return normalized.startsWith("_expo/static/") || normalized.startsWith("assets/");
+}
 
 // ---------------------------------------------------------------------------
 // Window creation
@@ -856,6 +928,21 @@ const desktopOsVersion = resolveDesktopOsVersion();
 const browserHostSessionCode = randomBytes(3).toString("hex").toUpperCase();
 let browserHostWindowNumber = 0;
 
+async function loadRestoredWindowState(restoreWindowState: boolean): Promise<{
+  windowStateStore: ReturnType<typeof createWindowStateStore> | null;
+  restoredWindowState: ReturnType<typeof clampWindowStateToWorkAreas> | null;
+}> {
+  if (IS_LINUX_TILING_WM || !restoreWindowState) {
+    return { windowStateStore: null, restoredWindowState: null };
+  }
+  const windowStateStore = createWindowStateStore({ userDataPath: app.getPath("userData") });
+  const savedWindowState = await windowStateStore.load();
+  const restoredWindowState = savedWindowState
+    ? clampWindowStateToWorkAreas(savedWindowState, getWorkAreasPrimaryFirst())
+    : null;
+  return { windowStateStore, restoredWindowState };
+}
+
 async function createWindow(
   options: {
     initialRoute?: string | null;
@@ -871,20 +958,20 @@ async function createWindow(
   // Additional windows (⌘N, second-instance, "Open in new window") open at the
   // default size and let the OS cascade them, so they neither stack on top of
   // the restored window nor fight over the single window-state store.
-  const restoreWindowState = options.restoreWindowState ?? false;
-  const windowStateStore = restoreWindowState
-    ? createWindowStateStore({ userDataPath: app.getPath("userData") })
-    : null;
-  const savedWindowState = windowStateStore ? await windowStateStore.load() : null;
-  const restoredWindowState = savedWindowState
-    ? clampWindowStateToWorkAreas(savedWindowState, getWorkAreasPrimaryFirst())
-    : null;
+  // On Linux tiling WMs (Hyprland, Sway, Niri, i3, dwm, ...), let the compositor
+  // own placement, size, and tiling state — restoring x/y or isMaximized traps
+  // the window in maximized/floating mode and breaks tiling.
+  const { windowStateStore, restoredWindowState } = await loadRestoredWindowState(
+    options.restoreWindowState ?? false,
+  );
 
   const title = devWorktreeName ? `${APP_NAME} (${devWorktreeName})` : APP_NAME;
   const browserHostLabel = `${browserHostComputerName} · Window ${++browserHostWindowNumber} (${browserHostSessionCode})`;
   const mainWindow = new BrowserWindow({
     title,
-    ...resolveWindowBounds(restoredWindowState),
+    ...resolveWindowBounds(restoredWindowState, {
+      omitPosition: IS_LINUX_WAYLAND || IS_LINUX_TILING_WM,
+    }),
     show: false,
     backgroundColor: getWindowBackgroundColor(systemTheme),
     ...(iconPath ? { icon: iconPath } : {}),
@@ -906,6 +993,9 @@ async function createWindow(
     },
   });
   applyDesktopWindowChromeMode({ win: mainWindow, mode: DESKTOP_WINDOW_CHROME_MODE });
+  if (DESKTOP_WINDOW_CHROME_MODE === "native-linux") {
+    mainWindow.setMenuBarVisibility(false);
+  }
 
   const webContentsId = mainWindow.webContents.id;
   desktopAttachments.registerWindow(webContentsId);
@@ -936,7 +1026,7 @@ async function createWindow(
     app.dock?.setBadge(devWorktreeName);
   }
 
-  if (restoredWindowState?.isMaximized) {
+  if (restoredWindowState?.isMaximized && !IS_LINUX_TILING_WM) {
     mainWindow.maximize();
   }
 
@@ -1191,19 +1281,11 @@ async function bootstrap(): Promise<void> {
     externalProtocolPolicy,
     resolveParentWindow: (contents) => BrowserWindow.fromWebContents(contents),
   });
-  try {
-    const profiles = await profileCatalog.list();
-    await pruneOrphanedBrowserProfilePartitions(
-      app.getPath("userData"),
-      new Set(profiles.map((entry) => entry.slug)),
-    );
-  } catch (error) {
-    log.warn("[browser-profile] failed to prune orphaned profile partitions on startup", error);
-  }
-  void startAppUpdatePacing();
 
   const appDistDir = getAppDistDir();
-  protocol.handle(APP_SCHEME, (request) => {
+  const indexHtmlPath = path.join(appDistDir, "index.html");
+  let cachedIndexHtml: Buffer | null = null;
+  protocol.handle(APP_SCHEME, async (request) => {
     const { hostname: requestHost, pathname, search, hash } = new URL(request.url);
     if (requestHost.toLowerCase() !== "app") {
       return new Response("Not found", { status: 404 });
@@ -1226,7 +1308,39 @@ async function bootstrap(): Promise<void> {
 
     // SPA fallback: serve index.html for routes without a file extension
     if (!relativePath || !path.extname(relativePath)) {
-      return net.fetch(pathToFileURL(path.join(appDistDir, "index.html")).toString());
+      try {
+        cachedIndexHtml ??= await readFile(indexHtmlPath);
+        return new Response(new Uint8Array(cachedIndexHtml), {
+          status: 200,
+          headers: {
+            "content-type": "text/html; charset=utf-8",
+            "cache-control": "no-cache",
+          },
+        });
+      } catch {
+        return net.fetch(pathToFileURL(indexHtmlPath).toString());
+      }
+    }
+
+    const ext = path.extname(relativePath).toLowerCase();
+    const mimeType = STATIC_ASSET_MIME_TYPES[ext];
+    if (mimeType && request.method === "GET" && !request.headers.has("range")) {
+      try {
+        const body = await readFile(filePath);
+        return new Response(new Uint8Array(body), {
+          status: 200,
+          headers: {
+            "content-type": mimeType,
+            "cache-control": isImmutableStaticAsset(relativePath)
+              ? "public, max-age=31536000, immutable"
+              : "no-cache",
+          },
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+          return new Response("Not found", { status: 404 });
+        }
+      }
     }
 
     return net.fetch(pathToFileURL(filePath).toString());
@@ -1287,6 +1401,23 @@ async function bootstrap(): Promise<void> {
   // second-instance launches that arrived during cold start.
   bootstrapIsComplete = true;
   resolveBootstrapComplete();
+
+  // Defer non-critical background housekeeping so it never delays first paint.
+  void startAppUpdatePacing();
+  const deferredHousekeepingTimer = setTimeout(() => {
+    void (async () => {
+      try {
+        const profiles = await profileCatalog.list();
+        await pruneOrphanedBrowserProfilePartitions(
+          app.getPath("userData"),
+          new Set(profiles.map((entry) => entry.slug)),
+        );
+      } catch (error) {
+        log.warn("[browser-profile] failed to prune orphaned profile partitions on startup", error);
+      }
+    })();
+  }, 2_000);
+  deferredHousekeepingTimer.unref();
 
   if (pendingInternalNavigation) {
     const target = pendingInternalNavigation;

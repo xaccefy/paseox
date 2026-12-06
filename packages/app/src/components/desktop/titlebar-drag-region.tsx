@@ -1,5 +1,6 @@
 import { getIsElectronRuntime } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
+import { getDesktopWindowChromeMode } from "@/desktop/host";
 
 /**
  * VS Code-style titlebar drag region for Electron.
@@ -58,7 +59,7 @@ const TOP_RESIZER_STYLE: React.CSSProperties = {
  * Place as FIRST child of any positioned container that should be draggable.
  */
 export function TitlebarDragRegion() {
-  if (isNative || !getIsElectronRuntime()) {
+  if (isNative || !getIsElectronRuntime() || getDesktopWindowChromeMode() === "native-linux") {
     return null;
   }
 

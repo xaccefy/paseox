@@ -110,7 +110,7 @@ export function resolveWindowChromeObstruction(input: {
   if (input.topBand?.trailingObstruction) {
     return { topLeft: null, topRight: input.topBand.trailingObstruction };
   }
-  if (!input.mode || input.isFullscreen) return EMPTY_OBSTRUCTION;
+  if (!input.mode || input.mode === "native-linux" || input.isFullscreen) return EMPTY_OBSTRUCTION;
   if (input.mode === "native-mac") {
     return {
       topLeft: { width: DESKTOP_TRAFFIC_LIGHT_WIDTH, height: DESKTOP_TRAFFIC_LIGHT_HEIGHT },

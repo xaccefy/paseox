@@ -158,6 +158,33 @@ describe("login shell env retry behavior", () => {
     expect(logger.warnings).toEqual([]);
   });
 
+  it("skips spawning a login shell on Linux when PATH already contains a user home bin", () => {
+    const env = {
+      ...createEnv(fakeHome),
+      PATH: `${fakeHome}/.local/bin:${basePath}`,
+    };
+    const logger = new RecordingLoginShellLogger();
+    const clock = createTestClock();
+    const calls: RecordedSpawn[] = [];
+    const spawnSync: LoginShellSpawnSync = (shell, args, options) => {
+      calls.push({
+        argv0: options?.argv0,
+        shell: String(shell),
+        args: Array.isArray(args) ? args.map(String) : [],
+        timeoutMs: options?.timeout,
+      });
+      return successResult(String(Array.isArray(args) ? args.at(-1) : ""), env);
+    };
+
+    inheritLoginShellEnv({ env, logger, now: clock.now, platform: "linux", spawnSync });
+
+    expect(calls).toHaveLength(0);
+    expect(logger.infos[0]).toMatchObject({
+      message: "[login-shell-env] skipped",
+      fields: { reason: "linux-env-already-populated" },
+    });
+  });
+
   it("retries non-interactively after an interactive timeout", () => {
     const env = createEnv(fakeHome);
     const logger = new RecordingLoginShellLogger();

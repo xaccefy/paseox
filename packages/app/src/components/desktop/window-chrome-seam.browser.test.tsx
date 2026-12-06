@@ -18,7 +18,9 @@ afterEach(() => {
   delete (window as { paseoDesktop?: unknown }).paseoDesktop;
 });
 
-function installElectronDesktop(mode: "native-mac" | "custom-windows" | "custom-linux") {
+function installElectronDesktop(
+  mode: "native-mac" | "native-linux" | "custom-windows" | "custom-linux",
+) {
   let isFullscreen = false;
   let isMaximized = false;
   let resizeHandler: (() => void) | null = null;
@@ -149,6 +151,27 @@ describe("window chrome seam", () => {
     expect(container.querySelector('[aria-label="Restore window"]')).not.toBeNull();
 
     await electron.emitResize({ isFullscreen: true });
+    expect(container.querySelector('[data-testid="desktop-window-controls"]')).toBeNull();
+  });
+
+  it("renders no drag overlay and no custom window controls in native-linux mode", async () => {
+    await i18n.changeLanguage("en");
+    installElectronDesktop("native-linux");
+
+    await act(async () => {
+      root.render(
+        <WindowChromeProvider>
+          <TitlebarDragSurface testID="native-linux-drag-surface">
+            <Text>Title</Text>
+          </TitlebarDragSurface>
+          <DesktopWindowControls />
+        </WindowChromeProvider>,
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector("[data-window-drag-region]")).toBeNull();
     expect(container.querySelector('[data-testid="desktop-window-controls"]')).toBeNull();
   });
 });

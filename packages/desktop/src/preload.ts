@@ -22,7 +22,12 @@ function readArgValue(prefix: string): string | undefined {
 function readWindowChromeMode(): DesktopWindowChromeMode {
   const prefix = "--paseo-window-chrome-mode=";
   const value = process.argv.find((argument) => argument.startsWith(prefix))?.slice(prefix.length);
-  if (value === "native-mac" || value === "custom-windows" || value === "custom-linux") {
+  if (
+    value === "native-mac" ||
+    value === "native-linux" ||
+    value === "custom-windows" ||
+    value === "custom-linux"
+  ) {
     return value;
   }
   // COMPAT(windowChromeMode): added in v0.5.3; remove after 2026-11-25.

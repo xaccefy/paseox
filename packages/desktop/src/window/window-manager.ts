@@ -61,6 +61,13 @@ export function getMainWindowChromeOptions(input: {
     };
   }
 
+  if (input.mode === "native-linux") {
+    return {
+      frame: true,
+      autoHideMenuBar: true,
+    };
+  }
+
   return {
     frame: false,
     autoHideMenuBar: true,
@@ -87,10 +94,11 @@ export const DEFAULT_WINDOW_HEIGHT = 800;
  */
 export function resolveWindowBounds(
   state: WindowState | null,
+  options?: { omitPosition?: boolean },
 ): Pick<Electron.BrowserWindowConstructorOptions, "width" | "height" | "x" | "y"> {
   const width = state?.width ?? DEFAULT_WINDOW_WIDTH;
   const height = state?.height ?? DEFAULT_WINDOW_HEIGHT;
-  if (state?.x !== undefined && state?.y !== undefined) {
+  if (!options?.omitPosition && state?.x !== undefined && state?.y !== undefined) {
     return { width, height, x: state.x, y: state.y };
   }
   return { width, height };
@@ -155,6 +163,7 @@ export function registerWindowManager(input: { mode: DesktopWindowChromeMode }):
   });
 
   ipcMain.handle("paseo:window:toggleMaximize", (event) => {
+    if (input.mode === "native-linux") return;
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win) return;
     if (win.isMaximized()) {

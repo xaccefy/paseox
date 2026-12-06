@@ -21,6 +21,12 @@ describe("window chrome", () => {
       topLeft: null,
       topRight: null,
     });
+    expect(
+      resolveWindowChromeObstruction({ mode: "native-linux", isFullscreen: false, topBand: null }),
+    ).toEqual({
+      topLeft: null,
+      topRight: null,
+    });
   });
 
   it("places native controls in their physical top corner", () => {

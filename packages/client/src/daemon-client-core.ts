@@ -8863,6 +8863,11 @@ export class DaemonClientCore {
     this.deliverSessionMessage(msg);
   }
 
+  /** Hosts routed through this client validate their messages the same way it does. */
+  getProtocolCodec(): DaemonProtocolCodec {
+    return this.codec;
+  }
+
   /** Codecs this client may use on any connection, including hosts routed through it. */
   getFrameCodecs(): readonly FrameCodec[] {
     const installed = this.config.frameCodecs;

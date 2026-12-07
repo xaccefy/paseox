@@ -1,6 +1,7 @@
 import { MAX_HOST_CHANNEL_FRAME_BYTES } from "@getpaseo/protocol/binary-frames/host-route";
 import { safeRandomId } from "../daemon-client-transport-utils.js";
-import { DaemonClient } from "../daemon-client.js";
+import { DaemonClientCore } from "../daemon-client-core.js";
+import type { DaemonClient } from "../daemon-client.js";
 import type { DaemonTransportFactory } from "../daemon-client-transport-types.js";
 import type { OwnedSubscription } from "../connection/index.js";
 import type { PaseoApi, createPaseoApi } from "../index.js";
@@ -205,9 +206,12 @@ export function createHostActions(
         assertActive();
       }
       const frameCodecs = origin.getFrameCodecs();
-      const client = new DaemonClient({
+      // A strict origin keeps strict validation for routed hosts; a lean one (the daemon's own
+      // plugin host) stays lean instead of loading the zod-aot validator.
+      const client = new DaemonClientCore({
         url: "ws://routed-host/ws",
         clientId: scopeId,
+        protocolCodec: origin.getProtocolCodec(),
         ...(frameCodecs.length > 0 ? { frameCodecs } : {}),
         transportFactory: createHostChannelTransport(origin, serverId, scopeId, routeId),
         // Initial acquisition has a deadline; established scopes restore demand on loss.

@@ -48,8 +48,8 @@ import type {
   WorkspaceDescriptorPayload,
   WorkspaceCreateRequest,
 } from "@getpaseo/protocol/messages";
-import { DaemonClient, type CreateAgentRequestOptions } from "./daemon-client.js";
-export { DaemonRpcError } from "./daemon-client.js";
+import type { DaemonClient, CreateAgentRequestOptions } from "./daemon-client.js";
+export { DaemonRpcError } from "./daemon-client-core.js";
 export { AgentQueueCollection } from "@getpaseo/protocol/sync/resources";
 export type {
   SyncCollectionDescriptor,
@@ -683,28 +683,6 @@ export interface PaseoClient extends PaseoApi {
   close(): Promise<void>;
   ensureConnected(): void;
   getConnectionState(): ConnectionState;
-}
-
-export function createPaseoClient(config: PaseoClientConfig): PaseoClient {
-  const daemonClient = new DaemonClient({
-    ...config,
-    clientId: config.clientId ?? createGeneratedClientId(),
-    clientType: "cli",
-  });
-  const api = createPaseoApi(daemonClient);
-  return {
-    ...api,
-    connect: () => daemonClient.connect(),
-    close: async () => {
-      try {
-        await api.dispose();
-      } finally {
-        await daemonClient.close();
-      }
-    },
-    ensureConnected: () => daemonClient.ensureConnected(),
-    getConnectionState: () => daemonClient.getConnectionState(),
-  };
 }
 
 function toDaemonAgentCreateOptions(
@@ -1515,14 +1493,6 @@ async function waitForProvidersReady(
   } finally {
     await observation.release();
   }
-}
-
-function createGeneratedClientId(): string {
-  const randomId =
-    typeof globalThis.crypto?.randomUUID === "function"
-      ? globalThis.crypto.randomUUID()
-      : Math.random().toString(36).slice(2);
-  return `paseo-sdk-${randomId}`;
 }
 
 export type { DiffCompare, DiffState, DiffEntry, ResolvedShas } from "./diff/index.js";

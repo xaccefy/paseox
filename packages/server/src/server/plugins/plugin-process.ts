@@ -47,8 +47,10 @@ import {
   ProviderUpdateReportSchema,
   ProviderUpdateResultSchema,
 } from "@getpaseo/plugin/server/provider";
-import { createPaseoApi, type PaseoApi } from "@getpaseo/client";
-import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+// Plugins talk to their own daemon, so they use the lean codec (the core client's default)
+// rather than loading the ~30 MB zod-aot validator into the daemon and every plugin process.
+import { createPaseoApi, type PaseoApi } from "@getpaseo/client/internal/api";
+import { DaemonClientCore as DaemonClient } from "@getpaseo/client/internal/daemon-client-core";
 import { createPluginDaemonTransportFactory } from "./daemon-transport.js";
 import { createPluginClientId } from "./plugin-session-identity.js";
 

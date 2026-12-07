@@ -4,12 +4,13 @@ import { parentAddressLabels } from "@getpaseo/protocol/agent-labels";
 import type { AgentActiveTurnBehavior, AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+// The core client defaults to the lean codec; the strict one loads the zod-aot validator.
 import {
-  DaemonClient,
+  DaemonClientCore as DaemonClient,
   DaemonConnectionError,
   type FetchWorkspacesEntry,
   type WaitForFinishResult,
-} from "@getpaseo/client/internal/daemon-client";
+} from "@getpaseo/client/internal/daemon-client-core";
 import type { DaemonTransportFactory } from "@getpaseo/client/internal/daemon-client-transport-types";
 import type { HostDirectory } from "@getpaseo/protocol/hosts";
 import { OWNER_PERMISSIONS } from "../../authorization/index.js";

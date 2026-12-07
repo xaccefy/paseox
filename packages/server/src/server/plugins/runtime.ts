@@ -67,6 +67,7 @@ import {
 import { PluginSessionSocket } from "./session-socket.js";
 import { InternalPluginChild } from "./internal-child.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
+import { BuiltinBundleCache } from "./builtin/bundle-cache.js";
 import { PluginNotificationDispatcher, type ValidatedPluginNotification } from "./notifications.js";
 
 const REQUEST_TIMEOUT_MS = 30_000;
@@ -213,6 +214,8 @@ interface RemoteTunnelExposure {
 
 interface PluginRuntimeDependencies {
   settingsDirectory?: string;
+  /** Where compiled built-in plugin bundles are kept between daemon starts. */
+  builtinBundleCacheDirectory?: string;
   onSettingsChanged?: (pluginId: string, settingsId: string) => void;
   onTunnelProvidersChanged?: (pluginId: string) => void;
   spawnChild?: () => PluginChild;
@@ -395,6 +398,7 @@ export class PluginRuntime {
   private sessionHost: PluginPaseoSessionHost | null;
   private readonly listeners = new Set<(pluginId: string, error?: string) => void>();
   private readonly notifications: PluginNotificationDispatcher;
+  private readonly builtinBundles: BuiltinBundleCache | null;
   /** What `agent.open.before` plugins attached to each live session. */
   readonly sessionAttachments: SessionAttachments;
 
@@ -405,6 +409,9 @@ export class PluginRuntime {
   ) {
     this.logger = logger.child({ module: "plugins" });
     this.spawnChild = dependencies.spawnChild ?? spawnPluginChild;
+    this.builtinBundles = dependencies.builtinBundleCacheDirectory
+      ? new BuiltinBundleCache(dependencies.builtinBundleCacheDirectory, this.logger)
+      : null;
     this.sessionHost = dependencies.sessionHost ?? null;
     this.notifications = new PluginNotificationDispatcher({
       deliver: (notification) => this.sessionHost?.sendPluginNotification?.(notification),
@@ -458,7 +465,15 @@ export class PluginRuntime {
     if (this.plugins.has(input.id)) throw new Error(`Plugin is already running: ${input.id}`);
     this.appendLog(input.id, "stdout", "[paseo] Loading plugin");
     const directory = path.resolve(input.directory);
-    const bundles = await compileDirectoryPlugin(directory, this.daemonVersion, input.id);
+    const compile = () => compileDirectoryPlugin(directory, this.daemonVersion, input.id);
+    const bundles = this.builtinBundles
+      ? await this.builtinBundles.load({
+          id: input.id,
+          pluginDirectory: directory,
+          version: this.daemonVersion,
+          compile,
+        })
+      : await compile();
     const { manifest } = bundles;
     if (!bundles.serverBundle) throw new Error(`Built-in plugin ${input.id} needs a server entry`);
     const loaded = await this.launchPlugin({

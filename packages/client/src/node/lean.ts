@@ -8,6 +8,7 @@ import { createHostTransportFactory, type HostTransportOptions } from "./transpo
 export { parseHostTarget };
 export { HostTransportBudget } from "./buffering.js";
 export { createHostTransportFactory, type HostTransportOptions } from "./transport.js";
+export { createHostChannelTransport } from "../hosts/index.js";
 export type { HostTransportSpec } from "@getpaseo/protocol/host-target";
 export type { DaemonTransport } from "../daemon-client-transport-types.js";
 export type { SshTunnel, SshTunnelOptions } from "./ssh-tunnel.js";

@@ -16,6 +16,10 @@
   "type": "module",
   "exports": {
     ".": {
+      "types": "./dist/sdk.d.ts",
+      "default": "./dist/sdk.js"
+    },
+    "./internal/api": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },

@@ -4,14 +4,16 @@ import { randomUUID, createHash } from "node:crypto";
 import { mkdir, readFile, rename, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
+// The lean host client validates envelopes without loading the zod-aot validator, the same
+// way the CLI connects to daemons of any version.
 import {
-  createHostClient,
+  createLeanHostClient as createHostClient,
   createHostChannelTransport,
   createHostTransportFactory,
   parseHostTarget,
   HostTransportBudget,
-} from "@getpaseo/client/node";
-import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+} from "@getpaseo/client/node/lean";
+import type { DaemonClientCore as DaemonClient } from "@getpaseo/client/internal/daemon-client-core";
 import type { DaemonTransportFactory } from "@getpaseo/client/internal/daemon-client-transport-types";
 import {
   HostSummarySchema,

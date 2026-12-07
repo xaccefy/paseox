@@ -1,4 +1,5 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -185,6 +186,57 @@ describe("daemon-manager commands", () => {
 
     expect(status).toMatchObject({ serverId: "", status: "errored", pid: null });
     expect(status.error).toBeTruthy();
+  });
+
+  it("probes a running local daemon over HTTP in-process without spawning the CLI", async () => {
+    mkdirSync(mocks.paseoHome);
+    const server = http.createServer((req, res) => {
+      if (req.url === "/api/status") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            status: "server_info",
+            serverId: "srv_inproc",
+            hostname: "arch-box",
+            version: "0.19.3",
+          }),
+        );
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+
+    try {
+      const lock = {
+        pid: process.pid,
+        startedAt: new Date().toISOString(),
+        hostname: hostname(),
+        uid: process.getuid?.() ?? 0,
+        listen: `127.0.0.1:${port}`,
+        serverId: "srv_inproc",
+        desktopManaged: false,
+      };
+      writeFileSync(path.join(mocks.paseoHome, "paseo.pid"), JSON.stringify(lock));
+
+      const status = await createDaemonCommandHandlers().desktop_daemon_status();
+
+      expect(status).toMatchObject({
+        serverId: "srv_inproc",
+        status: "running",
+        listen: `127.0.0.1:${port}`,
+        hostname: "arch-box",
+        pid: process.pid,
+        version: "0.19.3",
+        desktopManaged: false,
+      });
+      expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalled();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it("returns a local credential only for its live managed daemon listen", async () => {

@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { app, ipcMain, powerMonitor } from "electron";
 import log from "electron-log/main";
@@ -32,6 +33,7 @@ import {
   openLocalTransportSession,
   sendLocalTransportMessage,
   closeLocalTransportSession,
+  type LocalTransportSendInput,
 } from "./local-transport.js";
 import { createNodeEntrypointInvocation, resolveDaemonRunnerEntrypoint } from "./runtime-paths.js";
 import {
@@ -228,14 +230,163 @@ function resolveDesktopAppVersion(): string {
 // Daemon lifecycle
 // ---------------------------------------------------------------------------
 
+interface CachedDaemonProbe {
+  key: string;
+  serverId: string;
+  hostname: string | null;
+  version: string | null;
+}
+
+const LOCAL_STATUS_PROBE_TIMEOUT_MS = 1_500;
+let cachedDaemonProbe: CachedDaemonProbe | null = null;
+
+function parseTcpListenAddress(listen: string): { host: string; port: number } | null {
+  if (listen.startsWith("/") || listen.startsWith("\\\\.\\pipe\\")) {
+    return null;
+  }
+  const bracketMatch = /^\[([^\]]+)\]:(\d+)$/.exec(listen);
+  if (bracketMatch) {
+    const port = Number(bracketMatch[2]);
+    return Number.isInteger(port) && port > 0 && port <= 65_535
+      ? { host: bracketMatch[1], port }
+      : null;
+  }
+  const colonIndex = listen.lastIndexOf(":");
+  if (colonIndex <= 0) return null;
+  const host = listen.slice(0, colonIndex);
+  const port = Number(listen.slice(colonIndex + 1));
+  if (!Number.isInteger(port) || port <= 0 || port > 65_535) return null;
+  return { host: host === "0.0.0.0" ? "127.0.0.1" : host, port };
+}
+
+async function probeLocalDaemonHttpStatus(
+  home: string,
+  listen: string,
+): Promise<{ serverId: string; hostname: string | null; version: string | null } | null> {
+  const isUnixSocket = listen.startsWith("/") || listen.startsWith("\\\\.\\pipe\\");
+  const tcp = isUnixSocket ? null : parseTcpListenAddress(listen);
+  if (!isUnixSocket && !tcp) {
+    return null;
+  }
+
+  let credential: string | null = null;
+  try {
+    credential = await readLocalCredentialForTarget(home, listen);
+  } catch {
+    credential = null;
+  }
+
+  return await new Promise((resolve) => {
+    let settled = false;
+    const finish = (
+      value: { serverId: string; hostname: string | null; version: string | null } | null,
+    ) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+
+    const requestOptions: http.RequestOptions = {
+      ...(isUnixSocket ? { socketPath: listen } : { hostname: tcp!.host, port: tcp!.port }),
+      path: "/api/status",
+      method: "GET",
+      headers: {
+        accept: "application/json",
+        ...(credential ? { authorization: `Bearer ${credential}` } : {}),
+      },
+      timeout: LOCAL_STATUS_PROBE_TIMEOUT_MS,
+    };
+
+    const req = http.request(requestOptions, (res) => {
+      if (res.statusCode !== 200) {
+        res.resume();
+        finish(null);
+        return;
+      }
+      const chunks: Buffer[] = [];
+      res.on("data", (chunk: Buffer) => chunks.push(chunk));
+      res.on("end", () => {
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<
+            string,
+            unknown
+          >;
+          finish({
+            serverId: typeof parsed.serverId === "string" ? parsed.serverId : "",
+            hostname: typeof parsed.hostname === "string" ? parsed.hostname : null,
+            version: typeof parsed.version === "string" ? parsed.version : null,
+          });
+        } catch {
+          finish(null);
+        }
+      });
+    });
+
+    req.on("timeout", () => {
+      req.destroy();
+      finish(null);
+    });
+    req.on("error", () => {
+      finish(null);
+    });
+    req.end();
+  });
+}
+
 export async function resolveDesktopDaemonStatus(): Promise<DesktopDaemonStatus> {
   const home = getPaseoHome();
 
   try {
     // The app polls this while no local daemon runs. Answer that case in-process,
     // since launching the CLI once per poll keeps spawning processes while idle.
-    if (!(await readDaemonInstance(home))) {
+    const instance = await readDaemonInstance(home);
+    if (!instance) {
+      cachedDaemonProbe = null;
       return statusFromDaemonProbe({ localDaemon: "stopped" }, home);
+    }
+
+    if (!instance.listen) {
+      return statusFromDaemonProbe(
+        {
+          localDaemon: "not_ready",
+          pid: instance.pid,
+          startedAt: instance.startedAt,
+          hostname: instance.hostname,
+          serverId: instance.serverId ?? "",
+          desktopManaged: instance.desktopManaged === true,
+        },
+        home,
+      );
+    }
+
+    // Fast in-process status check: reuse cached metadata for the same live
+    // daemon instance or probe GET /api/status directly over loopback/socket
+    // instead of spawning a child Electron/Node CLI process on every poll.
+    const cacheKey = `${home}:${instance.pid}:${instance.startedAt}:${instance.listen}`;
+    const probed =
+      cachedDaemonProbe?.key === cacheKey
+        ? cachedDaemonProbe
+        : await probeLocalDaemonHttpStatus(home, instance.listen);
+    if (probed) {
+      cachedDaemonProbe = {
+        key: cacheKey,
+        serverId: probed.serverId || instance.serverId || "",
+        hostname: probed.hostname ?? instance.hostname,
+        version: probed.version,
+      };
+      return statusFromDaemonProbe(
+        {
+          localDaemon: "running",
+          pid: instance.pid,
+          startedAt: instance.startedAt,
+          listen: instance.listen,
+          hostname: cachedDaemonProbe.hostname,
+          serverId: cachedDaemonProbe.serverId,
+          daemonVersion: cachedDaemonProbe.version,
+          desktopManaged: instance.desktopManaged === true,
+        },
+        home,
+      );
     }
 
     const payload = (await runExternalCliJsonCommand([
@@ -547,11 +698,10 @@ export function createDaemonCommandHandlers(options?: {
       attachments.deleteManagedAttachmentFile(args ?? {}, context?.senderWebContentsId),
     garbage_collect_attachment_files: (args, context) =>
       attachments.garbageCollectManagedAttachmentFiles(args ?? {}, context?.senderWebContentsId),
-    open_local_daemon_transport: async (args) => await openLocalTransportSession(args),
+    open_local_daemon_transport: async (args, context) =>
+      await openLocalTransportSession(args, context?.senderWebContentsId),
     send_local_daemon_transport_message: async (args) => {
-      await sendLocalTransportMessage(
-        args as { sessionId: string; text?: string; binaryBase64?: string },
-      );
+      await sendLocalTransportMessage(args as unknown as LocalTransportSendInput);
     },
     close_local_daemon_transport: (args) => {
       const sessionId =

@@ -83,6 +83,7 @@ interface LocalTransportEventPayload {
   sessionId: string;
   kind: "open" | "message" | "close" | "error";
   text?: string | null;
+  binary?: Uint8Array | null;
   binaryBase64?: string | null;
   code?: number | null;
   reason?: string | null;
@@ -271,7 +272,8 @@ export async function listenToLocalTransportEvents(
     handler({
       sessionId: toStringOrNull(payload.sessionId) ?? "",
       kind: (toStringOrNull(payload.kind) ?? "error") as LocalTransportEventPayload["kind"],
-      text: toStringOrNull(payload.text),
+      text: typeof payload.text === "string" ? payload.text : null,
+      binary: payload.binary instanceof Uint8Array ? payload.binary : null,
       binaryBase64: toStringOrNull(payload.binaryBase64),
       code: toNumberOrNull(payload.code),
       reason: toStringOrNull(payload.reason),
@@ -290,11 +292,13 @@ export async function openLocalTransportSession(
 export async function sendLocalTransportMessage(input: {
   sessionId: string;
   text?: string;
+  binary?: Uint8Array;
   binaryBase64?: string;
 }): Promise<void> {
   await invokeDesktopCommand("send_local_daemon_transport_message", {
     sessionId: input.sessionId,
-    ...(input.text ? { text: input.text } : {}),
+    ...(input.text !== undefined ? { text: input.text } : {}),
+    ...(input.binary !== undefined ? { binary: input.binary } : {}),
     ...(input.binaryBase64 ? { binaryBase64: input.binaryBase64 } : {}),
   });
 }

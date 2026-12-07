@@ -18,6 +18,7 @@ files:
   - "!node_modules/@getpaseo/**/*.spec.*"
   - "!node_modules/@getpaseo/server/dist/server/web-ui/**"
   - "!node_modules/@getpaseo/server/dist/server/builtin-plugins/**"
+  - "!node_modules/@anthropic-ai/claude-agent-sdk-*/**"
   # Workspace packages are symlinked, so anything a dev generates inside them
   # lands in the asar. CI never has these; a local .debug run adds gigabytes.
   - "!node_modules/@getpaseo/*/.debug/**"

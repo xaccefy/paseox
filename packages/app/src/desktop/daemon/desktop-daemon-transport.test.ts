@@ -120,4 +120,31 @@ describe("desktop-daemon-transport", () => {
 
     expect(() => transportFactory!({ url })).toThrow("Invalid SSH transport target");
   });
+
+  it("transfers binary messages as Uint8Array without Base64 conversion", async () => {
+    const rpc = createFakeLocalDaemonTransportRpc();
+    const transportFactory = createDesktopDaemonTransportFactory(rpc);
+    const transport = transportFactory!({ url: LOCAL_URL });
+    const received: Array<{ data: unknown; isBinary: boolean }> = [];
+    transport.onMessage((data, isBinary) => {
+      received.push({ data, isBinary });
+    });
+
+    rpc.resolveListen(vi.fn());
+    await Promise.resolve();
+    const sessionId = rpc.openCalls[0]?.sessionId ?? "";
+    rpc.emitEvent({ sessionId, kind: "open" });
+
+    transport.send(new Uint8Array([10, 20, 30]));
+    rpc.emitEvent({ sessionId, kind: "message", binary: new Uint8Array([40, 50]) });
+    rpc.emitEvent({ sessionId, kind: "message", text: '{"ok":true}' });
+
+    expect(rpc.recordedSends).toHaveLength(1);
+    expect(rpc.recordedSends[0]?.binaryBase64).toBeUndefined();
+    expect(Array.from(rpc.recordedSends[0]?.binary ?? [])).toEqual([10, 20, 30]);
+    expect(received).toHaveLength(2);
+    expect(received[0]?.isBinary).toBe(true);
+    expect(Array.from(received[0]?.data as Uint8Array)).toEqual([40, 50]);
+    expect(received[1]).toEqual({ data: '{"ok":true}', isBinary: false });
+  });
 });

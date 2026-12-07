@@ -138,6 +138,41 @@ function prunePrecompressedAppDist(appOutDir, platform) {
   }
 }
 
+function pruneLinuxElectronBloat(appOutDir) {
+  let removedBytes = 0;
+  const licensesPath = path.join(appOutDir, "LICENSES.chromium.html");
+  if (fs.existsSync(licensesPath)) {
+    try {
+      removedBytes += fs.statSync(licensesPath).size;
+      rmSafe(licensesPath);
+    } catch {}
+  }
+
+  const keepLocales = new Set(
+    (process.env.PASEOX_KEEP_LOCALES || "en-US")
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean)
+      .map((entry) => (entry.endsWith(".pak") ? entry : `${entry}.pak`)),
+  );
+  const localesDir = path.join(appOutDir, "locales");
+  if (fs.existsSync(localesDir)) {
+    for (const entry of fs.readdirSync(localesDir)) {
+      if (!keepLocales.has(entry)) {
+        const fullPath = path.join(localesDir, entry);
+        try {
+          removedBytes += fs.statSync(fullPath).size;
+          rmSafe(fullPath);
+        } catch {}
+      }
+    }
+  }
+
+  if (removedBytes > 0) {
+    console.log(`Pruned unused Linux Electron assets (${fmtMB(removedBytes)} removed)`);
+  }
+}
+
 exports.default = async function afterPack(context) {
   const platform = context.electronPlatformName;
   const arch = ARCH_MAP[context.arch] || process.arch;
@@ -146,6 +181,7 @@ exports.default = async function afterPack(context) {
   prunePrecompressedAppDist(context.appOutDir, platform);
 
   if (platform === "linux") {
+    pruneLinuxElectronBloat(context.appOutDir);
     installLinuxLauncher(context.appOutDir);
   }
 

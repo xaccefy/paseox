@@ -228,4 +228,60 @@ describe("local transport session lifecycle", () => {
     expect(createWebSocket).not.toHaveBeenCalled();
     expect(events).toEqual([]);
   });
+
+  it("preserves UTF-8 text frames without Base64 encoding and transfers binary frames as Uint8Array", async () => {
+    const endpoint = createEndpoint();
+    let openListener: (() => void) | null = null;
+    let messageListener: ((data: Buffer, isBinary: boolean) => void) | null = null;
+    const sentPayloads: Array<string | Buffer> = [];
+    const socket = {
+      readyState: 1,
+      once: vi.fn((event: string, listener: () => void) => {
+        if (event === "open") openListener = listener;
+      }),
+      on: vi.fn((event: string, listener: (data: Buffer, isBinary: boolean) => void) => {
+        if (event === "message") messageListener = listener;
+      }),
+      send: vi.fn((data: string | Buffer, cb: (error?: Error) => void) => {
+        sentPayloads.push(data);
+        cb();
+      }),
+      close: vi.fn(),
+      terminate: vi.fn(),
+    } as unknown as TransportWebSocket;
+
+    const owners: Array<number | undefined> = [];
+    const events: TransportEventPayload[] = [];
+    const manager = createLocalTransportManager({
+      resolveEndpoint: async () => endpoint,
+      createWebSocket: () => socket,
+      scheduleTimeout: () => () => undefined,
+      emitEvent: (event, ownerId) => {
+        events.push(event);
+        owners.push(ownerId);
+      },
+    });
+
+    manager.open(SESSION_INPUT, 42);
+    await Promise.resolve();
+    openListener?.();
+
+    // ws v8 delivers text frames as Buffer with isBinary === false
+    messageListener?.(Buffer.from('{"type":"ping"}', "utf8"), false);
+    messageListener?.(Buffer.from([1, 2, 3, 4]), true);
+
+    await manager.send({ sessionId: SESSION_INPUT.sessionId, binary: new Uint8Array([9, 8, 7]) });
+
+    expect(owners).toEqual([42, 42, 42]);
+    expect(events[1]).toEqual({
+      sessionId: SESSION_INPUT.sessionId,
+      kind: "message",
+      text: '{"type":"ping"}',
+    });
+    expect(events[2]?.kind).toBe("message");
+    expect(events[2]?.binaryBase64).toBeUndefined();
+    expect(Array.from(events[2]?.binary ?? [])).toEqual([1, 2, 3, 4]);
+    expect(Buffer.isBuffer(sentPayloads[0])).toBe(true);
+    expect(Array.from(sentPayloads[0] as Buffer)).toEqual([9, 8, 7]);
+  });
 });

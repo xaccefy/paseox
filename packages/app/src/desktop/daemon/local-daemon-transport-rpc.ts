@@ -10,6 +10,7 @@ export interface LocalDaemonTransportEvent {
   sessionId: string;
   kind: "open" | "message" | "close" | "error";
   text?: string | null;
+  binary?: Uint8Array | null;
   binaryBase64?: string | null;
   code?: number | null;
   reason?: string | null;
@@ -19,7 +20,12 @@ export interface LocalDaemonTransportEvent {
 export interface LocalDaemonTransportRpc {
   openSession(input: OpenLocalTransportSessionInput): Promise<void>;
   listenToEvents(handler: (event: LocalDaemonTransportEvent) => void): Promise<() => void>;
-  sendMessage(input: { sessionId: string; text?: string; binaryBase64?: string }): Promise<void>;
+  sendMessage(input: {
+    sessionId: string;
+    text?: string;
+    binary?: Uint8Array;
+    binaryBase64?: string;
+  }): Promise<void>;
   closeSession(sessionId: string): Promise<void>;
 }
 

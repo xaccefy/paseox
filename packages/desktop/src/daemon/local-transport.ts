@@ -1,5 +1,5 @@
 import { validatePort, validateSshHost } from "@getpaseo/protocol/ssh-transport";
-import { BrowserWindow } from "electron";
+import { BrowserWindow, webContents } from "electron";
 import { WebSocket, type RawData } from "ws";
 import {
   buildSshProxyArgs,
@@ -26,6 +26,7 @@ export interface TransportEventPayload {
   sessionId: string;
   kind: "open" | "message" | "close" | "error";
   text?: string | null;
+  binary?: Uint8Array | null;
   binaryBase64?: string | null;
   code?: number | null;
   reason?: string | null;
@@ -34,6 +35,7 @@ export interface TransportEventPayload {
 
 interface Session {
   id: string;
+  ownerWebContentsId?: number;
   target: TransportTarget;
   ws: TransportWebSocket | null;
   state: "opening" | "open" | "closed";
@@ -67,12 +69,19 @@ export interface LocalTransportManagerDependencies {
   resolveEndpoint(target: TransportTarget): Promise<TransportEndpoint>;
   createWebSocket(url: string): TransportWebSocket;
   scheduleTimeout(callback: () => void, delayMs: number): () => void;
-  emitEvent(payload: TransportEventPayload): void;
+  emitEvent(payload: TransportEventPayload, ownerWebContentsId?: number): void;
+}
+
+export interface LocalTransportSendInput {
+  sessionId: string;
+  text?: string;
+  binary?: Uint8Array | ArrayBuffer;
+  binaryBase64?: string;
 }
 
 export interface LocalTransportManager {
-  open(rawInput: unknown): void;
-  send(input: { sessionId: string; text?: string; binaryBase64?: string }): Promise<void>;
+  open(rawInput: unknown, ownerWebContentsId?: number): void;
+  send(input: LocalTransportSendInput): Promise<void>;
   close(sessionId: string): void;
   closeAll(): void;
 }
@@ -80,9 +89,18 @@ export interface LocalTransportManager {
 const WS_ENDPOINT_PATH = "/ws";
 export const LOCAL_TRANSPORT_SETUP_TIMEOUT_MS = 30_000;
 
-function emitTransportEvent(payload: TransportEventPayload): void {
+function emitTransportEvent(payload: TransportEventPayload, ownerWebContentsId?: number): void {
+  if (ownerWebContentsId !== undefined) {
+    const target = webContents.fromId(ownerWebContentsId);
+    if (target && !target.isDestroyed()) {
+      target.send("paseo:event:local-daemon-transport-event", payload);
+    }
+    return;
+  }
   for (const win of BrowserWindow.getAllWindows()) {
-    win.webContents.send("paseo:event:local-daemon-transport-event", payload);
+    if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+      win.webContents.send("paseo:event:local-daemon-transport-event", payload);
+    }
   }
 }
 
@@ -185,9 +203,31 @@ async function resolveTransportEndpoint(target: TransportTarget): Promise<Transp
   };
 }
 
-function decodeTransportMessage(input: { text?: string; binaryBase64?: string }): string | Buffer {
+function rawDataToBuffer(data: RawData): Buffer {
+  if (Buffer.isBuffer(data)) {
+    return data;
+  }
+  if (Array.isArray(data)) {
+    return Buffer.concat(data);
+  }
+  return Buffer.from(data);
+}
+
+function decodeTransportMessage(input: {
+  text?: string;
+  binary?: Uint8Array | ArrayBuffer;
+  binaryBase64?: string;
+}): string | Buffer {
   if (typeof input.text === "string") {
     return input.text;
+  }
+
+  if (input.binary instanceof Uint8Array) {
+    return Buffer.from(input.binary.buffer, input.binary.byteOffset, input.binary.byteLength);
+  }
+
+  if (input.binary instanceof ArrayBuffer) {
+    return Buffer.from(input.binary);
   }
 
   if (typeof input.binaryBase64 === "string") {
@@ -210,11 +250,11 @@ export function createLocalTransportManager(
     return sessions.get(session.id) === session && session.state !== "closed";
   }
 
-  function emitEvent(payload: TransportEventPayload): void {
+  function emitEvent(payload: TransportEventPayload, ownerWebContentsId?: number): void {
     try {
-      deps.emitEvent(payload);
+      deps.emitEvent(payload, ownerWebContentsId);
     } catch {
-      // A renderer may disappear while the main process is broadcasting an event.
+      // A renderer may disappear while the main process is dispatching an event.
     }
   }
 
@@ -262,7 +302,7 @@ export function createLocalTransportManager(
       return;
     }
     disposeSession(session);
-    emitEvent({ sessionId: session.id, kind: "error", error: message });
+    emitEvent({ sessionId: session.id, kind: "error", error: message }, session.ownerWebContentsId);
   }
 
   async function connectSession(session: Session): Promise<void> {
@@ -314,28 +354,34 @@ export function createLocalTransportManager(
       session.cancelSetupDeadline();
       session.cancelSetupDeadline = () => undefined;
       session.state = "open";
-      emitEvent({ sessionId: session.id, kind: "open" });
+      emitEvent({ sessionId: session.id, kind: "open" }, session.ownerWebContentsId);
     });
 
     ws.on("message", (data: RawData, isBinary: boolean) => {
       if (!isCurrent(session) || session.state !== "open") {
         return;
       }
-      if (isBinary || data instanceof Buffer) {
-        const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
-        emitEvent({
-          sessionId: session.id,
-          kind: "message",
-          binaryBase64: buf.toString("base64"),
-        });
+      if (isBinary) {
+        const buf = rawDataToBuffer(data);
+        emitEvent(
+          {
+            sessionId: session.id,
+            kind: "message",
+            binary: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+          },
+          session.ownerWebContentsId,
+        );
         return;
       }
 
-      emitEvent({
-        sessionId: session.id,
-        kind: "message",
-        text: data.toString(),
-      });
+      emitEvent(
+        {
+          sessionId: session.id,
+          kind: "message",
+          text: typeof data === "string" ? data : rawDataToBuffer(data).toString("utf8"),
+        },
+        session.ownerWebContentsId,
+      );
     });
 
     ws.on("close", (code: number, reason?: Buffer | string) => {
@@ -353,12 +399,15 @@ export function createLocalTransportManager(
       }
 
       disposeSession(session);
-      emitEvent({
-        sessionId: session.id,
-        kind: "close",
-        code,
-        reason: reason ? String(reason) : "",
-      });
+      emitEvent(
+        {
+          sessionId: session.id,
+          kind: "close",
+          code,
+          reason: reason ? String(reason) : "",
+        },
+        session.ownerWebContentsId,
+      );
     });
 
     ws.on("error", (error: Error) => {
@@ -375,11 +424,14 @@ export function createLocalTransportManager(
         return;
       }
 
-      emitEvent({ sessionId: session.id, kind: "error", error: detail });
+      emitEvent(
+        { sessionId: session.id, kind: "error", error: detail },
+        session.ownerWebContentsId,
+      );
     });
   }
 
-  function open(rawInput: unknown): void {
+  function open(rawInput: unknown, ownerWebContentsId?: number): void {
     const { sessionId, target } = parseOpenTransportSessionInput(rawInput);
     if (sessions.has(sessionId)) {
       throw new Error(`Local transport session already exists: ${sessionId}`);
@@ -387,6 +439,7 @@ export function createLocalTransportManager(
 
     const session: Session = {
       id: sessionId,
+      ownerWebContentsId,
       target,
       ws: null,
       state: "opening",
@@ -403,11 +456,7 @@ export function createLocalTransportManager(
     void connectSession(session);
   }
 
-  async function send(input: {
-    sessionId: string;
-    text?: string;
-    binaryBase64?: string;
-  }): Promise<void> {
+  async function send(input: LocalTransportSendInput): Promise<void> {
     const session = sessions.get(input.sessionId);
     if (!session) {
       throw new Error(`Local transport session not found: ${input.sessionId}`);
@@ -461,15 +510,11 @@ const localTransportManager = createLocalTransportManager({
   emitEvent: emitTransportEvent,
 });
 
-export function openLocalTransportSession(rawInput: unknown): void {
-  localTransportManager.open(rawInput);
+export function openLocalTransportSession(rawInput: unknown, ownerWebContentsId?: number): void {
+  localTransportManager.open(rawInput, ownerWebContentsId);
 }
 
-export async function sendLocalTransportMessage(input: {
-  sessionId: string;
-  text?: string;
-  binaryBase64?: string;
-}): Promise<void> {
+export async function sendLocalTransportMessage(input: LocalTransportSendInput): Promise<void> {
   await localTransportManager.send(input);
 }
 

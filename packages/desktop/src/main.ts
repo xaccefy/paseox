@@ -428,6 +428,21 @@ if (process.platform === "linux") {
   if (!disableGpuOpts && !app.commandLine.hasSwitch("enable-gpu-rasterization")) {
     app.commandLine.appendSwitch("enable-gpu-rasterization");
   }
+  if (!disableGpuOpts && !app.commandLine.hasSwitch("enable-zero-copy")) {
+    app.commandLine.appendSwitch("enable-zero-copy");
+  }
+  // Skip unused Chromium background network/sync/component services on Linux.
+  for (const bgSwitch of [
+    "disable-background-networking",
+    "disable-component-update",
+    "disable-domain-reliability",
+    "disable-sync",
+    "no-pings",
+  ]) {
+    if (!app.commandLine.hasSwitch(bgSwitch)) {
+      app.commandLine.appendSwitch(bgSwitch);
+    }
+  }
 
   log.info("[linux-runtime]", {
     wayland: IS_LINUX_WAYLAND,
@@ -990,6 +1005,9 @@ async function createWindow(
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: true,
+      ...(process.platform === "linux" && process.env.PASEO_ENABLE_SPELLCHECK !== "1"
+        ? { spellcheck: false }
+        : {}),
     },
   });
   applyDesktopWindowChromeMode({ win: mainWindow, mode: DESKTOP_WINDOW_CHROME_MODE });
@@ -1310,13 +1328,20 @@ async function bootstrap(): Promise<void> {
     if (!relativePath || !path.extname(relativePath)) {
       try {
         cachedIndexHtml ??= await readFile(indexHtmlPath);
-        return new Response(new Uint8Array(cachedIndexHtml), {
-          status: 200,
-          headers: {
-            "content-type": "text/html; charset=utf-8",
-            "cache-control": "no-cache",
+        return new Response(
+          new Uint8Array(
+            cachedIndexHtml.buffer as ArrayBuffer,
+            cachedIndexHtml.byteOffset,
+            cachedIndexHtml.byteLength,
+          ),
+          {
+            status: 200,
+            headers: {
+              "content-type": "text/html; charset=utf-8",
+              "cache-control": "no-cache",
+            },
           },
-        });
+        );
       } catch {
         return net.fetch(pathToFileURL(indexHtmlPath).toString());
       }
@@ -1327,15 +1352,18 @@ async function bootstrap(): Promise<void> {
     if (mimeType && request.method === "GET" && !request.headers.has("range")) {
       try {
         const body = await readFile(filePath);
-        return new Response(new Uint8Array(body), {
-          status: 200,
-          headers: {
-            "content-type": mimeType,
-            "cache-control": isImmutableStaticAsset(relativePath)
-              ? "public, max-age=31536000, immutable"
-              : "no-cache",
+        return new Response(
+          new Uint8Array(body.buffer as ArrayBuffer, body.byteOffset, body.byteLength),
+          {
+            status: 200,
+            headers: {
+              "content-type": mimeType,
+              "cache-control": isImmutableStaticAsset(relativePath)
+                ? "public, max-age=31536000, immutable"
+                : "no-cache",
+            },
           },
-        });
+        );
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") {
           return new Response("Not found", { status: 404 });

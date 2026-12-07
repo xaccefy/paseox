@@ -7,6 +7,7 @@ import type {
 export interface RecordedSend {
   sessionId: string;
   text?: string;
+  binary?: Uint8Array;
   binaryBase64?: string;
 }
 

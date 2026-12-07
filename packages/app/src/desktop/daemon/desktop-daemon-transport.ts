@@ -12,15 +12,6 @@ import {
 
 const DESKTOP_TRANSPORT_SCHEME = "paseo+desktop:";
 
-function encodeBinaryToBase64(data: Uint8Array | ArrayBuffer): string {
-  const bytes = data instanceof ArrayBuffer ? new Uint8Array(data) : data;
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 1) {
-    binary += String.fromCharCode(bytes[index]);
-  }
-  return globalThis.btoa(binary);
-}
-
 function decodeBase64ToBytes(base64: string): Uint8Array {
   const binary = globalThis.atob(base64);
   const bytes = new Uint8Array(binary.length);
@@ -136,7 +127,11 @@ export function createDesktopDaemonTransportFactory(
         return;
       }
       if (payload.kind === "message") {
-        if (payload.text) {
+        if (payload.binary) {
+          emitMessage(payload.binary, true);
+          return;
+        }
+        if (payload.text !== undefined && payload.text !== null) {
           emitMessage(payload.text, false);
           return;
         }
@@ -178,10 +173,11 @@ export function createDesktopDaemonTransportFactory(
           void rpc.sendMessage({ sessionId, text: data }).catch((error) => emitError(error));
           return;
         }
-        const binaryBase64 = encodeBinaryToBase64(
-          data instanceof ArrayBuffer ? data : new Uint8Array(data),
-        );
-        void rpc.sendMessage({ sessionId, binaryBase64 }).catch((error) => emitError(error));
+        const binary =
+          data instanceof ArrayBuffer
+            ? new Uint8Array(data)
+            : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        void rpc.sendMessage({ sessionId, binary }).catch((error) => emitError(error));
       },
       close: () => {
         if (disposed) {
